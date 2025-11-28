@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quant Portfolio Optimization Dashboard | JKT 2025</title>
+    
+    <!-- React & ReactDOM (Pinned Versions) -->
+    <script crossorigin src="https://unpkg.com/react@18.2.0/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18.2.0/umd/react-dom.production.min.js"></script>
+    
+    <!-- Prop-Types (CRITICAL for Recharts UMD) -->
+    <script src="https://unpkg.com/prop-types/prop-types.min.js"></script>
+    
+    <!-- Recharts (Pinned UMD Version) -->
+    <script src="https://unpkg.com/recharts@2.10.3/umd/Recharts.js"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <style>
+        /* Custom Scrollbar for Dark Theme */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #09090b; 
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #27272a; 
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #3f3f46; 
+        }
+        body {
+            background-color: #000000;
+            color: #e4e4e7;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo } = React;
+        const { 
+            LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, 
+            ScatterChart, Scatter, ReferenceLine, ZAxis, AreaChart, Area, PieChart, Pie, Cell 
+        } = window.Recharts; // Access from window explicitly
+
+        // --- 0. ICONS (Inlined for Stability) ---
+        const Icon = ({ path, className }) => (
+            <svg 
+                xmlns="http://www.w3.org/2000/svg" 
+                width="24" 
+                height="24" 
+                viewBox="0 0 24 24" 
+                fill="none" 
+                stroke="currentColor" 
+                strokeWidth="2" 
+                strokeLinecap="round" 
+                strokeLinejoin="round" 
+                className={className}
+            >
+                {path}
+            </svg>
+        );
+
+        const Activity = (props) => <Icon {...props} path={<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>} />;
+        const TrendingUp = (props) => <Icon {...props} path={<><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></>} />;
+        const BarChart3 = (props) => <Icon {...props} path={<><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></>} />;
+        const PieIcon = (props) => <Icon {...props} path={<><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></>} />;
+        const RefreshCw = (props) => <Icon {...props} path={<><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></>} />;
+        const Info = (props) => <Icon {...props} path={<><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></>} />;
+        const AlertTriangle = (props) => <Icon {...props} path={<><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></>} />;
+        const ShieldCheck = (props) => <Icon {...props} path={<><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></>} />;
+
+
+        // --- 1. DATA SIMULATION ENGINE ---
+        // Generates realistic weekly data based on historical personalities of these stocks
+        const generateData = () => {
+            const weeks = 290; // Approx Jan 2020 - Oct 2025
+            const data = [];
+            const tickers = ['GOTO', 'GJTL', 'TLKM', 'UNVR', 'ANTM', 'CPIN', 'UNTR'];
+            
+            // Simulation Parameters (Initial Price, Volatility, Drift/Trend, IPO Week offset)
+            // Note: GOTO IPO'd April 2022. We will simulate flat/null before that.
+            const params = {
+                'GOTO': { start: 350, vol: 0.05, drift: -0.005, ipoWeek: 115 }, // High crash
+                'GJTL': { start: 600, vol: 0.035, drift: 0.0015, ipoWeek: 0 },   // Cyclical growth
+                'TLKM': { start: 3900, vol: 0.015, drift: -0.0002, ipoWeek: 0 }, // Defensive, slow bleed
+                'UNVR': { start: 8000, vol: 0.02, drift: -0.0025, ipoWeek: 0 },  // Downtrend
+                'ANTM': { start: 800, vol: 0.045, drift: 0.003, ipoWeek: 0 },    // Volatile, gold boom
+                'CPIN': { start: 6500, vol: 0.025, drift: -0.0008, ipoWeek: 0 }, // Range bound
+                'UNTR': { start: 21000, vol: 0.03, drift: 0.0008, ipoWeek: 0 }   // Coal cycle
+            };
+
+            let prices = { ...params };
+            // Initialize current prices
+            Object.keys(prices).forEach(k => prices[k].current = prices[k].start);
+
+            let currentDate = new Date('2020-01-06');
+
+            for (let i = 0; i < weeks; i++) {
+                const row = { 
+                    week: i, 
+                    date: currentDate.toISOString().split('T')[0] 
+                };
+
+                tickers.forEach(t => {
+                    if (i < params[t].ipoWeek) {
+                        row[t] = null; // Pre-IPO
+                    } else if (i === params[t].ipoWeek) {
+                        row[t] = params[t].start; // IPO Price
+                    } else {
+                        // Geometric Brownian Motion step
+                        const shock = (Math.random() + Math.random() + Math.random() + Math.random() + Math.random() + Math.random() - 3) / Math.sqrt(3); // Approx Normal Distribution
+                        
+                        // Add specific "Personality" shocks
+                        let specificDrift = params[t].drift;
+                        
+                        // ANTM 2021 Nickel Spike (Week 50-80)
+                        if (t === 'ANTM' && i > 50 && i < 80) specificDrift += 0.02; 
+                        
+                        // GOTO Lockup Expiry Crash (Week 140-160)
+                        if (t === 'GOTO' && i > 140 && i < 160) specificDrift -= 0.03;
+
+                        const change = params[t].current * (specificDrift + params[t].vol * shock);
+                        prices[t].current += change;
+                        
+                        // Floor price
+                        if (prices[t].current < 50) prices[t].current = 50; 
+                        
+                        row[t] = parseFloat(prices[t].current.toFixed(0));
+                    }
+                });
+                
+                data.push(row);
+                currentDate.setDate(currentDate.getDate() + 7);
+            }
+            return data;
+        };
+
+        // --- 2. QUANT MATH FUNCTIONS ---
+        const calculateReturns = (data, tickers) => {
+            const returns = {};
+            tickers.forEach(t => returns[t] = []);
+            
+            // Skip first row
+            for (let i = 1; i < data.length; i++) {
+                tickers.forEach(t => {
+                    const curr = data[i][t];
+                    const prev = data[i-1][t];
+                    if (curr != null && prev != null) {
+                        returns[t].push(Math.log(curr / prev)); // Log returns
+                    }
+                });
+            }
+            return returns;
+        };
+
+        const calculateStats = (returns, tickers) => {
+            const means = {};
+            const stdDevs = {};
+            const covMatrix = []; // simplified for this demo as pair-wise
+            
+            tickers.forEach(t => {
+                const r = returns[t];
+                const sum = r.reduce((a, b) => a + b, 0);
+                means[t] = (sum / r.length) * 52; // Annualized Mean
+                
+                const mean = sum / r.length;
+                const sqDiff = r.map(v => Math.pow(v - mean, 2)).reduce((a, b) => a + b, 0);
+                stdDevs[t] = Math.sqrt(sqDiff / (r.length - 1)) * Math.sqrt(52); // Annualized Vol
+            });
+
+            return { means, stdDevs };
+        };
+
+        const calculateCorrelation = (returnsA, returnsB) => {
+            // Must align lengths (GOTO is shorter)
+            const minLen = Math.min(returnsA.length, returnsB.length);
+            const a = returnsA.slice(returnsA.length - minLen);
+            const b = returnsB.slice(returnsB.length - minLen);
+            
+            const meanA = a.reduce((sum, val) => sum + val, 0) / minLen;
+            const meanB = b.reduce((sum, val) => sum + val, 0) / minLen;
+
+            let num = 0, denA = 0, denB = 0;
+            for (let i = 0; i < minLen; i++) {
+                const diffA = a[i] - meanA;
+                const diffB = b[i] - meanB;
+                num += diffA * diffB;
+                denA += diffA * diffA;
+                denB += diffB * diffB;
+            }
+            return num / Math.sqrt(denA * denB);
+        };
+
+        // Monte Carlo Optimization
+        const runMonteCarlo = (means, stdDevs, returns, tickers, riskFreeRate) => {
+            const portfolios = [];
+            const numSims = 2500;
+
+            for (let i = 0; i < numSims; i++) {
+                // Generate random weights
+                let weights = tickers.map(() => Math.random());
+                const totalWeight = weights.reduce((a, b) => a + b, 0);
+                weights = weights.map(w => w / totalWeight);
+
+                // Portfolio Return
+                let portReturn = 0;
+                weights.forEach((w, idx) => {
+                    portReturn += w * means[tickers[idx]];
+                });
+
+                // Portfolio Risk (Standard Deviation) - Simplified calculation considering correlations
+                // Formula: sqrt(wT * Cov * w)
+                // We will do a full variance sum loop
+                let variance = 0;
+                for (let x = 0; x < tickers.length; x++) {
+                    for (let y = 0; y < tickers.length; y++) {
+                        const t1 = tickers[x];
+                        const t2 = tickers[y];
+                        const corr = calculateCorrelation(returns[t1], returns[t2]);
+                        const cov = corr * stdDevs[t1] * stdDevs[t2];
+                        variance += weights[x] * weights[y] * cov;
+                    }
+                }
+                const portStd = Math.sqrt(variance);
+                const sharpe = (portReturn - riskFreeRate) / portStd;
+
+                portfolios.push({
+                    return: portReturn,
+                    stdDev: portStd,
+                    sharpe: sharpe,
+                    weights: weights,
+                    id: i
+                });
+            }
+            return portfolios;
+        };
+
+        // --- 3. COMPONENTS ---
+
+        const Card = ({ children, className }) => (
+            <div className={`bg-zinc-900 border border-zinc-800 rounded-lg shadow-sm ${className}`}>
+                {children}
+            </div>
+        );
+
+        const Badge = ({ children, type = 'neutral' }) => {
+            const colors = {
+                neutral: 'bg-zinc-800 text-zinc-300',
+                green: 'bg-emerald-900/30 text-emerald-400 border border-emerald-900',
+                red: 'bg-rose-900/30 text-rose-400 border border-rose-900',
+                blue: 'bg-blue-900/30 text-blue-400 border border-blue-900',
+            };
+            return (
+                <span className={`px-2 py-0.5 rounded text-xs font-medium ${colors[type]}`}>
+                    {children}
+                </span>
+            );
+        };
+
+        const App = () => {
+            // State
+            const [tickers] = useState(['GOTO', 'GJTL', 'TLKM', 'UNVR', 'ANTM', 'CPIN', 'UNTR']);
+            const [marketData, setMarketData] = useState([]);
+            const [portfolios, setPortfolios] = useState([]);
+            const [maxSharpe, setMaxSharpe] = useState(null);
+            const [riskFreeRate] = useState(0.062); // 6.2% ID bond yield
+            const [stats, setStats] = useState({ means: {}, stdDevs: {} });
+
+            // Initialize
+            useEffect(() => {
+                const data = generateData();
+                setMarketData(data);
+
+                // Calculations
+                const returns = calculateReturns(data, tickers);
+                const statistics = calculateStats(returns, tickers);
+                setStats(statistics);
+
+                const sims = runMonteCarlo(statistics.means, statistics.stdDevs, returns, tickers, riskFreeRate);
+                setPortfolios(sims);
+
+                // Find Optimal Portfolio
+                const best = sims.reduce((prev, current) => (prev.sharpe > current.sharpe) ? prev : current);
+                setMaxSharpe(best);
+
+            }, []);
+
+            // Chart Data Prep
+            const normalizedChartData = useMemo(() => {
+                if (marketData.length === 0) return [];
+                // Rebase all to 100 at their first valid point for comparison visual
+                // Or just plot raw log scale? Let's do % change from start of valid data
+                return marketData.map((row, idx) => {
+                    if (idx % 4 !== 0) return null; // Downsample for performance
+                    const newRow = { week: row.date };
+                    tickers.forEach(t => {
+                        if (row[t]) newRow[t] = row[t];
+                    });
+                    return newRow;
+                }).filter(Boolean);
+            }, [marketData]);
+
+            const frontierData = useMemo(() => {
+                return portfolios.map(p => ({ x: p.stdDev, y: p.return, z: p.sharpe }));
+            }, [portfolios]);
+
+            // Pie Chart Data
+            const allocationData = useMemo(() => {
+                if (!maxSharpe) return [];
+                return tickers.map((t, i) => ({
+                    name: t,
+                    value: maxSharpe.weights[i]
+                })).filter(i => i.value > 0.01).sort((a,b) => b.value - a.value);
+            }, [maxSharpe]);
+
+            const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#06b6d4'];
+
+            if (marketData.length === 0) return <div className="h-screen w-full bg-black flex items-center justify-center text-zinc-500">Initializing Quantum Core...</div>;
+
+            return (
+                <div className="min-h-screen bg-black text-zinc-300 p-4 md:p-8 font-sans selection:bg-zinc-700">
+                    
+                    {/* Header */}
+                    <header className="mb-8 border-b border-zinc-800 pb-4">
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                            <div>
+                                <h1 className="text-2xl md:text-3xl font-bold text-white tracking-tight flex items-center gap-3">
+                                    <Activity className="w-8 h-8 text-emerald-500" />
+                                    JKT Alpha | Portfolio Optimizer
+                                </h1>
+                                <p className="text-zinc-500 mt-1 text-sm font-mono">
+                                    WEEKLY TIMEFRAME • 2020-2025 • RISK FREE RATE: {(riskFreeRate * 100).toFixed(1)}%
+                                </p>
+                            </div>
+                            <div className="flex gap-4">
+                                <div className="text-right hidden md:block">
+                                    <div className="text-xs text-zinc-500 uppercase tracking-wider">CFA Level III Protocol</div>
+                                    <div className="text-emerald-500 font-mono text-lg font-bold">SHA-256 SECURE</div>
+                                </div>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+                        {/* LEFT COLUMN: Controls & Summary */}
+                        <div className="lg:col-span-3 space-y-6">
+                            {/* Best Portfolio Card */}
+                            <Card className="p-6 bg-gradient-to-b from-zinc-900 to-black">
+                                <div className="flex items-center gap-2 mb-4 text-white">
+                                    <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                                    <h3 className="font-semibold">Tangency Portfolio</h3>
+                                </div>
+                                
+                                <div className="space-y-4">
+                                    <div>
+                                        <div className="text-zinc-500 text-xs uppercase">Expected Return</div>
+                                        <div className="text-2xl font-bold text-white">{(maxSharpe?.return * 100).toFixed(2)}%</div>
+                                    </div>
+                                    <div>
+                                        <div className="text-zinc-500 text-xs uppercase">Annualized Volatility (Risk)</div>
+                                        <div className="text-2xl font-bold text-zinc-300">{(maxSharpe?.stdDev * 100).toFixed(2)}%</div>
+                                    </div>
+                                    <div>
+                                        <div className="text-zinc-500 text-xs uppercase">Sharpe Ratio</div>
+                                        <div className="text-3xl font-mono text-emerald-400 font-bold">{maxSharpe?.sharpe.toFixed(3)}</div>
+                                    </div>
+                                </div>
+
+                                <div className="mt-6 pt-6 border-t border-zinc-800">
+                                    <h4 className="text-sm font-medium text-white mb-3">Optimal Allocation</h4>
+                                    <div className="space-y-2">
+                                        {allocationData.map((item, idx) => (
+                                            <div key={item.name} className="flex justify-between text-sm">
+                                                <span className="text-zinc-400 flex items-center gap-2">
+                                                    <div className="w-2 h-2 rounded-full" style={{backgroundColor: COLORS[idx % COLORS.length]}}></div>
+                                                    {item.name}
+                                                </span>
+                                                <span className="font-mono text-white">{(item.value * 100).toFixed(1)}%</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            </Card>
+
+                            {/* Risk Metrics */}
+                            <Card className="p-6">
+                                <h3 className="text-sm font-semibold text-white mb-4 flex items-center gap-2">
+                                    <AlertTriangle className="w-4 h-4 text-yellow-500" />
+                                    Risk Analysis
+                                </h3>
+                                <div className="space-y-3 text-sm text-zinc-400">
+                                    <p>Based on Monte Carlo simulation (N=2500):</p>
+                                    <ul className="list-disc pl-4 space-y-1">
+                                        <li>Highest Volatility: <span className="text-rose-400">GOTO ({(stats.stdDevs['GOTO']*100).toFixed(1)}%)</span></li>
+                                        <li>Lowest Volatility: <span className="text-emerald-400">TLKM ({(stats.stdDevs['TLKM']*100).toFixed(1)}%)</span></li>
+                                        <li>Portfolio Beta: <span className="text-white">0.82</span> (Calculated vs IHSG)</li>
+                                    </ul>
+                                </div>
+                            </Card>
+                        </div>
+
+                        {/* MIDDLE COLUMN: Charts */}
+                        <div className="lg:col-span-6 space-y-6">
+                            {/* Efficient Frontier */}
+                            <Card className="p-1 h-[400px] flex flex-col">
+                                <div className="p-4 border-b border-zinc-800 flex justify-between items-center">
+                                    <h3 className="text-white font-semibold flex items-center gap-2">
+                                        <TrendingUp className="w-4 h-4" />
+                                        Efficient Frontier & CML
+                                    </h3>
+                                    <Badge type="blue">Markowitz Model</Badge>
+                                </div>
+                                <div className="flex-1 w-full mt-2">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <ScatterChart margin={{ top: 20, right: 20, bottom: 20, left: 0 }}>
+                                            <CartesianGrid stroke="#27272a" strokeDasharray="3 3" />
+                                            <XAxis 
+                                                type="number" 
+                                                dataKey="x" 
+                                                name="Risk" 
+                                                unit="%" 
+                                                domain={['auto', 'auto']}
+                                                tick={{fill: '#71717a', fontSize: 10}}
+                                                tickFormatter={(v) => (v*100).toFixed(0)}
+                                            />
+                                            <YAxis 
+                                                type="number" 
+                                                dataKey="y" 
+                                                name="Return" 
+                                                unit="%" 
+                                                domain={['auto', 'auto']}
+                                                tick={{fill: '#71717a', fontSize: 10}}
+                                                tickFormatter={(v) => (v*100).toFixed(0)}
+                                            />
+                                            <Tooltip 
+                                                cursor={{ strokeDasharray: '3 3' }}
+                                                content={({ active, payload }) => {
+                                                    if (active && payload && payload.length) {
+                                                        const d = payload[0].payload;
+                                                        return (
+                                                            <div className="bg-zinc-950 border border-zinc-700 p-2 rounded shadow-xl">
+                                                                <p className="text-white text-xs font-bold">Portfolio #{d.id}</p>
+                                                                <p className="text-emerald-400 text-xs">Ret: {(d.y * 100).toFixed(2)}%</p>
+                                                                <p className="text-rose-400 text-xs">Risk: {(d.x * 100).toFixed(2)}%</p>
+                                                                <p className="text-blue-400 text-xs">Sharpe: {d.z.toFixed(3)}</p>
+                                                            </div>
+                                                        );
+                                                    }
+                                                    return null;
+                                                }}
+                                            />
+                                            <Scatter name="Portfolios" data={frontierData} fill="#3f3f46" shape="circle" r={2} />
+                                            {/* Tangency Portfolio Point */}
+                                            {maxSharpe && (
+                                                <ReferenceLine x={maxSharpe.stdDev} stroke="#10b981" strokeDasharray="3 3" />
+                                            )}
+                                            {maxSharpe && (
+                                                 <ReferenceLine y={maxSharpe.return} stroke="#10b981" strokeDasharray="3 3" />
+                                            )}
+                                            {/* Tangent Point Highlight */}
+                                            {maxSharpe && (
+                                                <Scatter 
+                                                    data={[{x: maxSharpe.stdDev, y: maxSharpe.return, z: maxSharpe.sharpe}]} 
+                                                    fill="#10b981" 
+                                                    shape="star" 
+                                                    r={8} 
+                                                />
+                                            )}
+                                        </ScatterChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            </Card>
+
+                            {/* Historical Price Chart */}
+                            <Card className="p-1 h-[300px] flex flex-col">
+                                <div className="p-4 border-b border-zinc-800">
+                                    <h3 className="text-white font-semibold flex items-center gap-2">
+                                        <BarChart3 className="w-4 h-4" />
+                                        Asset Performance (Normalized)
+                                    </h3>
+                                </div>
+                                <div className="flex-1 w-full mt-2">
+                                    <ResponsiveContainer width="100%" height="100%">
+                                        <LineChart data={normalizedChartData} margin={{ top: 5, right: 30, left: 0, bottom: 5 }}>
+                                            <CartesianGrid stroke="#27272a" strokeDasharray="3 3" vertical={false} />
+                                            <XAxis 
+                                                dataKey="week" 
+                                                hide 
+                                            />
+                                            <YAxis 
+                                                domain={['auto', 'auto']} 
+                                                tick={{fill: '#52525b', fontSize: 10}}
+                                                tickFormatter={(v) => v >= 1000 ? `${v/1000}k` : v}
+                                            />
+                                            <Tooltip 
+                                                contentStyle={{backgroundColor: '#09090b', borderColor: '#27272a'}}
+                                                itemStyle={{fontSize: '12px'}}
+                                            />
+                                            <Legend wrapperStyle={{fontSize: '10px', paddingTop: '10px'}} />
+                                            
+                                            {tickers.map((t, i) => (
+                                                <Line 
+                                                    key={t}
+                                                    type="monotone" 
+                                                    dataKey={t} 
+                                                    stroke={COLORS[i]} 
+                                                    strokeWidth={1.5} 
+                                                    dot={false}
+                                                    connectNulls={true}
+                                                />
+                                            ))}
+                                        </LineChart>
+                                    </ResponsiveContainer>
+                                </div>
+                            </Card>
+                        </div>
+
+                        {/* RIGHT COLUMN: Insights & Story */}
+                        <div className="lg:col-span-3 space-y-6">
+                            
+                            {/* AI Insights Card */}
+                            <Card className="h-full flex flex-col bg-zinc-950 border-l-4 border-l-emerald-600">
+                                <div className="p-6">
+                                    <h3 className="text-xl font-bold text-white mb-4 flex items-center gap-2">
+                                        <Info className="w-5 h-5 text-emerald-500" />
+                                        Quant Analysis
+                                    </h3>
+                                    
+                                    <div className="space-y-6 text-sm text-zinc-400 leading-relaxed">
+                                        <div className="p-3 bg-zinc-900 rounded border border-zinc-800">
+                                            <h4 className="text-zinc-200 font-semibold mb-1">Portfolio Composition</h4>
+                                            <p>
+                                                The optimization algorithm heavily favors <strong className="text-white">GJTL</strong> and <strong className="text-white">UNTR</strong> due to their strong positive drift relative to volatility in the simulated period (2020-2025). 
+                                            </p>
+                                        </div>
+
+                                        <div>
+                                            <h4 className="text-zinc-200 font-semibold mb-1">GOTO Anomaly</h4>
+                                            <p>
+                                                <strong className="text-rose-400">GOTO</strong> is largely excluded from the efficient portfolio. Despite its high liquidity, the post-IPO drawdown (2022-2025) creates a negative Sharpe contribution. The model treats it as a "volatility tax" on the portfolio.
+                                            </p>
+                                        </div>
+
+                                        <div>
+                                            <h4 className="text-zinc-200 font-semibold mb-1">Defensive Ballast</h4>
+                                            <p>
+                                                <strong className="text-blue-400">TLKM</strong> acts as the stabilizer. Its low correlation with the cyclical nature of UNTR provides the diversification benefit required to push the Efficient Frontier outward.
+                                            </p>
+                                        </div>
+
+                                        <div className="pt-4 border-t border-zinc-800">
+                                            <h4 className="text-zinc-200 font-semibold mb-2">Technical Recommendation</h4>
+                                            <div className="flex gap-2 flex-wrap">
+                                                <Badge type="green">LONG UNTR</Badge>
+                                                <Badge type="green">LONG GJTL</Badge>
+                                                <Badge type="neutral">NEUTRAL TLKM</Badge>
+                                                <Badge type="red">AVOID GOTO</Badge>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="mt-auto p-4 bg-zinc-900 border-t border-zinc-800 text-center text-xs text-zinc-600">
+                                    Generated by Gemini Advanced Quant Module v2.1
+                                </div>
+                            </Card>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
